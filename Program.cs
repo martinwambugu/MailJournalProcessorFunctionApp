@@ -1,13 +1,14 @@
-using MailJournalProcessorFunctionApp.Infrastructure;
+﻿using MailJournalProcessorFunctionApp.Infrastructure;
 using MailJournalProcessorFunctionApp.Interfaces;
 using MailJournalProcessorFunctionApp.Middleware;
 using MailJournalProcessorFunctionApp.Services;
 using Microsoft.ApplicationInsights;
 using Microsoft.ApplicationInsights.Extensibility;
+using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.Functions.Worker.Builder;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.IO;
 
@@ -30,7 +31,7 @@ builder.Services.AddScoped<IQueueService, QueueService>();
 builder.Services.AddSingleton<TelemetryClient>();
 builder.Services.AddSingleton<ITelemetryInitializer, OperationCorrelationTelemetryInitializer>();
 
-// Middleware  
+// Middleware - Register services  
 builder.Services.AddCustomMiddlewares(builder.Configuration);
 
 // Logging  
@@ -40,10 +41,20 @@ builder.Services.AddLogging(lb =>
     lb.AddApplicationInsights();
 });
 
-// Apply middlewares  
-builder.ConfigureFunctionsWebApplication(app =>
+// ✅ CORRECT: Configure middleware using UseMiddleware directly on builder  
+builder.UseMiddleware<FunctionExceptionMiddleware>();
+builder.UseMiddleware<CorrelationIdMiddleware>();
+builder.UseMiddleware<OperationNameMiddleware>();
+
+// Auth mode switch  
+var authMode = builder.Configuration["Auth:Mode"]?.ToLowerInvariant();
+if (authMode == "apikey")
 {
-    app.UseCustomMiddlewares(builder.Configuration);
-});
+    builder.UseMiddleware<ApiKeyAuthMiddleware>();
+}
+else if (authMode == "azuread")
+{
+    builder.UseMiddleware<AzureAdAuthMiddleware>();
+}
 
 builder.Build().Run();

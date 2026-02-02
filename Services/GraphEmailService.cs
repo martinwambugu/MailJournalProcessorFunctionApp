@@ -1,37 +1,40 @@
 ﻿using Azure.Identity;
-using Google.Protobuf;
 using MailJournalProcessorFunctionApp.Interfaces;
 using MailJournalProcessorFunctionApp.Models;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Microsoft.Graph;
 using Microsoft.Graph.Models;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace MailJournalProcessorFunctionApp.Services
 {
     /// <summary>  
-    /// Retrieves email data from Microsoft Graph and maps it to <see cref="JournaledEmail"/>.  
+    /// Retrieves email data from Microsoft Graph and maps it to <see cref="JournaledEmail"/>.  
     /// </summary>  
     public class GraphEmailService : IGraphEmailService
     {
         private readonly ILogger<GraphEmailService> _logger;
         private readonly ICustomTelemetry _telemetry;
-        private readonly IConfiguration _config;
+        private readonly AppConfig _config;
 
-        public GraphEmailService(IConfiguration config, ILogger<GraphEmailService> logger, ICustomTelemetry telemetry)
+        public GraphEmailService(
+            IOptions<AppConfig> config,
+            ILogger<GraphEmailService> logger,
+            ICustomTelemetry telemetry)
         {
-            _config = config;
+            _config = config.Value;
             _logger = logger;
             _telemetry = telemetry;
         }
 
         /// <inheritdoc/>  
-        public async Task<JournaledEmail> GetEmailAsync(string userId, string messageId)
+        public async Task<JournaledEmail> GetEmailAsync(string userId, string messageId, CancellationToken cancellationToken = default)
         {
             _logger.LogInformation("Fetching email for User={UserId}, Message={MessageId}", userId, messageId);
             _telemetry.TrackEvent("GraphEmail_Fetch_Started", new Dictionary<string, string>
@@ -40,6 +43,7 @@ namespace MailJournalProcessorFunctionApp.Services
             });
 
             var graphClient = CreateGraphClient();
+
             try
             {
                 var message = await graphClient.Users[userId].Messages[messageId].GetAsync(options =>
@@ -49,7 +53,7 @@ namespace MailJournalProcessorFunctionApp.Services
                         "id","subject","sender","toRecipients","ccRecipients","bccRecipients",
                         "receivedDateTime","sentDateTime","body","bodyPreview","internetMessageId","internetMessageHeaders"
                     };
-                });
+                }, cancellationToken);
 
                 if (message == null)
                     throw new Exception($"Message {messageId} not found for user {userId}");
@@ -90,10 +94,11 @@ namespace MailJournalProcessorFunctionApp.Services
 
         private GraphServiceClient CreateGraphClient()
         {
-            var tenantId = _config["AzureAd:TenantId"];
-            var clientId = _config["AzureAd:ClientId"];
-            var clientSecret = _config["AzureAd:ClientSecret"];
-            var credential = new ClientSecretCredential(tenantId, clientId, clientSecret);
+            var credential = new ClientSecretCredential(
+                _config.TenantId,
+                _config.ClientId,
+                _config.ClientSecret);
+
             return new GraphServiceClient(credential, new[] { "https://graph.microsoft.com/.default" });
         }
 

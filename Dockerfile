@@ -9,15 +9,15 @@ EXPOSE 80
 FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build  
 ARG BUILD_CONFIGURATION=Release  
 WORKDIR /src  
-COPY ["MailJournalProcessorFunctionApp.csproj", "./"]  
-RUN dotnet restore "./MailJournalProcessorFunctionApp.csproj"  
+COPY ["MailJournalProcessorFunctionApp.csproj", "."]  
+RUN dotnet restore "MailJournalProcessorFunctionApp.csproj"  
 COPY . .  
-RUN dotnet build "./MailJournalProcessorFunctionApp.csproj" -c $BUILD_CONFIGURATION -o /app/build  
+RUN dotnet build "MailJournalProcessorFunctionApp.csproj" -c $BUILD_CONFIGURATION -o /app/build  
   
 # Publish stage  
 FROM build AS publish  
 ARG BUILD_CONFIGURATION=Release  
-RUN dotnet publish "./MailJournalProcessorFunctionApp.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false  
+RUN dotnet publish "MailJournalProcessorFunctionApp.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false  
   
 # Final runtime image  
 FROM base AS final  

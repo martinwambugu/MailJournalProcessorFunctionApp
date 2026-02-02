@@ -1,45 +1,43 @@
-﻿using Azure.Storage.Queues;
-using MailJournalProcessorFunctionApp.Interfaces;
-using MailJournalProcessorFunctionApp.Models;
-using Microsoft.ApplicationInsights.DataContracts;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging;
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
+using Azure.Storage.Queues;
+using MailJournalProcessorFunctionApp.Interfaces;
+using MailJournalProcessorFunctionApp.Models;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
-namespace MailJournalProcessorFunctionApp.Services
+namespace MailJournalProcessorFunctionApp.Services.QueueProviders
 {
     /// <summary>  
-    /// Provides Azure Storage Queue operations for email processing and blob export workflows.  
+    /// Azure Storage Queue implementation of <see cref="IQueueService"/>.  
     /// </summary>  
-    /// <remarks>  
-    /// Uses Azure.Storage.Queues SDK for queue operations.  
-    /// Tracks telemetry for all enqueue operations.  
-    /// </remarks>  
-    public class QueueService : IQueueService
+    public class AzureStorageQueueService : IQueueService
     {
         private readonly IConfiguration _configuration;
-        private readonly ILogger<QueueService> _logger;
+        private readonly ILogger<AzureStorageQueueService> _logger;
         private readonly ICustomTelemetry _telemetry;
 
-        // Queue names  
-        private const string EmailProcessingQueueName = "email-processing-queue";
-        private const string BlobExportQueueName = "blob-export-queue";
+        private readonly string _emailProcessingQueueName;
+        private readonly string _blobExportQueueName;
 
-        public QueueService(
+        public AzureStorageQueueService(
             IConfiguration configuration,
-            ILogger<QueueService> logger,
+            ILogger<AzureStorageQueueService> logger,
             ICustomTelemetry telemetry)
         {
             _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _telemetry = telemetry ?? throw new ArgumentNullException(nameof(telemetry));
+
+            _emailProcessingQueueName = configuration["Queues:EmailProcessing"] ?? "email-processing-queue";
+            _blobExportQueueName = configuration["Queues:BlobExport"] ?? "blob-export-queue";
         }
 
         /// <inheritdoc/>  
-        public async Task EnqueueBlobExportAsync(string journaledUser, string emailId)
+        public async Task EnqueueBlobExportAsync(string journaledUser, string emailId, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(journaledUser))
                 throw new ArgumentException("Journaled user cannot be null or empty.", nameof(journaledUser));
@@ -51,7 +49,7 @@ namespace MailJournalProcessorFunctionApp.Services
 
             try
             {
-                var queueClient = GetQueueClient(BlobExportQueueName);
+                var queueClient = GetQueueClient(_blobExportQueueName);
 
                 var payload = new QueueExportToBlobDto
                 {
@@ -60,16 +58,15 @@ namespace MailJournalProcessorFunctionApp.Services
                 };
 
                 var messageJson = JsonSerializer.Serialize(payload);
-
-                await queueClient.SendMessageAsync(messageJson);
+                await queueClient.SendMessageAsync(messageJson, cancellationToken);
 
                 _logger.LogInformation("✅ Successfully enqueued blob export for EmailId={EmailId}", emailId);
 
-                _telemetry.TrackEvent("BlobExport_Enqueued", new Dictionary<string, string>
+                _telemetry.TrackEvent("AzureStorageQueue.BlobExport_Enqueued", new Dictionary<string, string>
                 {
                     { "EmailId", emailId },
                     { "JournaledUser", journaledUser },
-                    { "QueueName", BlobExportQueueName }
+                    { "QueueName", _blobExportQueueName }
                 });
             }
             catch (Exception ex)
@@ -85,7 +82,7 @@ namespace MailJournalProcessorFunctionApp.Services
         }
 
         /// <inheritdoc/>  
-        public async Task EnqueueEmailProcessingAsync(string notificationId, string userId, string messageId)
+        public async Task EnqueueEmailProcessingAsync(string notificationId, string userId, string messageId, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(notificationId))
                 throw new ArgumentException("Notification ID cannot be null or empty.", nameof(notificationId));
@@ -100,7 +97,7 @@ namespace MailJournalProcessorFunctionApp.Services
 
             try
             {
-                var queueClient = GetQueueClient(EmailProcessingQueueName);
+                var queueClient = GetQueueClient(_emailProcessingQueueName);
 
                 var payload = new EmailFetchRequest
                 {
@@ -110,17 +107,16 @@ namespace MailJournalProcessorFunctionApp.Services
                 };
 
                 var messageJson = JsonSerializer.Serialize(payload);
-
-                await queueClient.SendMessageAsync(messageJson);
+                await queueClient.SendMessageAsync(messageJson, cancellationToken);
 
                 _logger.LogInformation("✅ Successfully enqueued email processing for MessageId={MessageId}", messageId);
 
-                _telemetry.TrackEvent("EmailProcessing_Enqueued", new Dictionary<string, string>
+                _telemetry.TrackEvent("AzureStorageQueue.EmailProcessing_Enqueued", new Dictionary<string, string>
                 {
                     { "NotificationId", notificationId },
                     { "UserId", userId },
                     { "MessageId", messageId },
-                    { "QueueName", EmailProcessingQueueName }
+                    { "QueueName", _emailProcessingQueueName }
                 });
             }
             catch (Exception ex)
@@ -136,12 +132,6 @@ namespace MailJournalProcessorFunctionApp.Services
             }
         }
 
-        /// <summary>  
-        /// Creates a QueueClient for the specified queue name.  
-        /// </summary>  
-        /// <param name="queueName">The name of the Azure Storage Queue.</param>  
-        /// <returns>A configured <see cref="QueueClient"/> instance.</returns>  
-        /// <exception cref="InvalidOperationException">Thrown if connection string is missing.</exception>  
         private QueueClient GetQueueClient(string queueName)
         {
             var connectionString = _configuration["AzureWebJobsStorage"]
@@ -149,20 +139,18 @@ namespace MailJournalProcessorFunctionApp.Services
 
             if (string.IsNullOrWhiteSpace(connectionString))
             {
-                _logger.LogError("❌ AzureWebJobsStorage connection string is not configured.");
+                _logger.LogCritical("AzureWebJobsStorage connection string is missing");
                 throw new InvalidOperationException("AzureWebJobsStorage connection string is not configured.");
             }
 
             var queueClient = new QueueClient(connectionString, queueName, new QueueClientOptions
             {
-                MessageEncoding = QueueMessageEncoding.Base64 // ✅ Ensures compatibility  
+                MessageEncoding = QueueMessageEncoding.Base64
             });
 
-            // ✅ Create queue if it doesn't exist (idempotent)  
             queueClient.CreateIfNotExists();
 
-            _logger.LogDebug("📡 Created/Retrieved queue client for: {QueueName}", queueName);
-
+            _logger.LogDebug("📡 Created/Retrieved Azure Storage Queue client for: {QueueName}", queueName);
             return queueClient;
         }
     }

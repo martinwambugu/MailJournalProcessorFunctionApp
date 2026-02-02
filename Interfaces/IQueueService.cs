@@ -13,7 +13,7 @@ namespace MailJournalProcessorFunctionApp.Interfaces
         /// <param name="journaledUser">The email address of the user whose email is being exported.</param>  
         /// <param name="emailId">The unique identifier of the journaled email.</param>  
         /// <returns>A task representing the asynchronous operation.</returns>  
-        Task EnqueueBlobExportAsync(string journaledUser, string emailId);
+        Task EnqueueBlobExportAsync(string journaledUser, string emailId, CancellationToken cancellationToken = default);
 
         /// <summary>  
         /// Enqueues a message to the email-processing queue.  
@@ -22,6 +22,6 @@ namespace MailJournalProcessorFunctionApp.Interfaces
         /// <param name="userId">Azure AD User ID.</param>  
         /// <param name="messageId">Microsoft Graph message ID.</param>  
         /// <returns>A task representing the asynchronous operation.</returns>  
-        Task EnqueueEmailProcessingAsync(string notificationId, string userId, string messageId);
+        Task EnqueueEmailProcessingAsync(string notificationId, string userId, string messageId, CancellationToken cancellationToken = default);
     }
 }

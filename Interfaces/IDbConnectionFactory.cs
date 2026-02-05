@@ -1,14 +1,15 @@
-﻿using System.Data;
+﻿using Npgsql;
+using System.Data;
 
 namespace MailJournalProcessorFunctionApp.Interfaces
 {
     /// <summary>  
-    /// Provides a factory abstraction for creating database connections.  
+    /// Provides a factory abstraction for creating PostgreSQL database connections.  
     /// </summary>  
     /// <remarks>  
     /// <para>  
-    /// Implementations should return an already-opened connection ready for immediate use.  
-    /// Callers are responsible for disposing the connection using the <c>await using</c> pattern.  
+    /// Returns <see cref="NpgsqlConnection"/> instead of <see cref="IDbConnection"/>  
+    /// to support PostgreSQL-specific features like async transactions.  
     /// </para>  
     /// <para>  
     /// <b>Thread Safety:</b> This interface is thread-safe and can be called concurrently.  
@@ -17,14 +18,14 @@ namespace MailJournalProcessorFunctionApp.Interfaces
     public interface IDbConnectionFactory
     {
         /// <summary>  
-        /// Creates and opens a new database connection asynchronously.  
+        /// Creates and opens a new PostgreSQL database connection asynchronously.  
         /// </summary>  
         /// <param name="cancellationToken">  
         /// A cancellation token to cancel the connection opening operation.  
         /// </param>  
         /// <returns>  
-        /// A <see cref="Task{IDbConnection}"/> representing the asynchronous operation.  
-        /// The task result contains an opened database connection.  
+        /// A <see cref="Task{NpgsqlConnection}"/> representing the asynchronous operation.  
+        /// The task result contains an opened PostgreSQL connection.  
         /// </returns>  
         /// <exception cref="InvalidOperationException">  
         /// Thrown when the connection string is not configured or connection fails.  
@@ -32,6 +33,6 @@ namespace MailJournalProcessorFunctionApp.Interfaces
         /// <exception cref="OperationCanceledException">  
         /// Thrown when the operation is cancelled via <paramref name="cancellationToken"/>.  
         /// </exception>  
-        Task<IDbConnection> CreateConnectionAsync(CancellationToken cancellationToken = default);
+        Task<NpgsqlConnection> CreateConnectionAsync(CancellationToken cancellationToken = default);
     }
 }

@@ -23,7 +23,6 @@ namespace MailJournalProcessorFunctionApp.Infrastructure
             _logger = logger;
 
             var connectionString = configuration.GetConnectionString("PostgreSqlConnection");
-
             if (string.IsNullOrWhiteSpace(connectionString))
             {
                 _logger.LogError("❌ Database connection string 'PostgreSqlConnection' is not configured.");
@@ -45,29 +44,24 @@ namespace MailJournalProcessorFunctionApp.Infrastructure
                 NoResetOnClose = true,
                 MaxAutoPrepare = 20,
                 AutoPrepareMinUsages = 2,
-                KeepAlive = 30,
-                TcpKeepAlive = true,
-                TcpKeepAliveInterval = 10,
-                SslMode = SslMode.Require
+                SslMode = SslMode.Require,
+                TrustServerCertificate = false
             };
 
             _connectionString = builder.ToString();
 
-            // ✅ Log sanitized connection string  
             var safeConnString = $"Host={builder.Host};Port={builder.Port};Database={builder.Database};" +
                                 $"Username={builder.Username};Password=****;Pooling={builder.Pooling};" +
                                 $"MinPoolSize={builder.MinPoolSize};MaxPoolSize={builder.MaxPoolSize}";
-
             _logger.LogInformation("📡 PostgreSQL connection factory initialized: {ConnectionString}", safeConnString);
         }
 
         /// <inheritdoc/>  
-        public async Task<IDbConnection> CreateConnectionAsync(CancellationToken cancellationToken = default)
+        public async Task<NpgsqlConnection> CreateConnectionAsync(CancellationToken cancellationToken = default)
         {
             _logger.LogDebug("Creating new PostgreSQL connection from pool...");
 
             NpgsqlConnection? connection = null;
-
             try
             {
                 connection = new NpgsqlConnection(_connectionString);

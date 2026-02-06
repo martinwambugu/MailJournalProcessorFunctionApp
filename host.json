@@ -3,7 +3,20 @@
   "extensions": {
     "http": {
       "routePrefix": "service/mailjournalprocessorfunction/api"
+    },
+    "queues": {
+      "maxPollingInterval": "00:00:10",
+      "visibilityTimeout": "00:00:30",
+      "batchSize": 16,
+      "maxDequeueCount": 3,
+      "newBatchThreshold": 8
     }
+  },
+  "retry": {
+    "strategy": "exponentialBackoff",
+    "maxRetryCount": 3,
+    "minimumInterval": "00:00:05",
+    "maximumInterval": "00:01:00"
   },
   "logging": {
     "applicationInsights": {

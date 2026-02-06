@@ -39,9 +39,10 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
         private readonly IGraphEmailService _graphEmailService;
         private readonly IEmailRepository _emailRepository;
         private readonly IQueueService _queueService;
+        private readonly IErrorClassifier _errorClassifier;
         private readonly IConfiguration _config;
 
-        // ✅ Static to persist across function invocations  
+        // ✅ Static to persist across function invocations
         private static IConnection? _connection;
         private static IChannel? _channel;
         private static readonly SemaphoreSlim _connectionLock = new(1, 1);
@@ -50,6 +51,7 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
             IGraphEmailService graphEmailService,
             IEmailRepository emailRepository,
             IQueueService queueService,
+            IErrorClassifier errorClassifier,
             IConfiguration config,
             ILogger<EmailProcessorFunction> logger,
             ICustomTelemetry telemetry)
@@ -58,6 +60,7 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
             _graphEmailService = graphEmailService ?? throw new ArgumentNullException(nameof(graphEmailService));
             _emailRepository = emailRepository ?? throw new ArgumentNullException(nameof(emailRepository));
             _queueService = queueService ?? throw new ArgumentNullException(nameof(queueService));
+            _errorClassifier = errorClassifier ?? throw new ArgumentNullException(nameof(errorClassifier));
             _config = config ?? throw new ArgumentNullException(nameof(config));
         }
 
@@ -211,14 +214,7 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
                     return;
                 }
 
-                // Check if email already exists  
-                if (await _emailRepository.ExistsAsync(request.MessageId, cancellationToken))
-                {
-                    _logger.LogInformation("✅ Email already processed: {MessageId}. Acknowledging message.", request.MessageId);
-                    await _channel!.BasicAckAsync(ea.DeliveryTag, multiple: false);
-                    return;
-                }
-
+                // Note: ExistsAsync check removed - InsertAsync is now idempotent with ON CONFLICT
                 // Fetch email from Microsoft Graph  
                 var email = await _graphEmailService.GetEmailAsync(request.UserId, request.MessageId, cancellationToken);
 
@@ -245,18 +241,64 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
                     { "EmailId", email.Id }
                 });
             }
-            catch (Exception ex)
+            catch (MailJournalProcessorFunctionApp.Exceptions.TransientException ex)
             {
-                _logger.LogError(ex, "❌ Error processing message: {MessageId}", messageId);
+                _logger.LogWarning(ex, "⚠️ Transient error processing RabbitMQ message (will requeue). MessageId={MessageId}, ErrorCode={ErrorCode}",
+                    messageId, ex.ErrorCode);
 
-                _telemetry.TrackException(ex, new Dictionary<string, string>
+                _telemetry.TrackEvent("RabbitMQ_Processing_Transient_Error", new Dictionary<string, string>
                 {
                     { "MessageId", messageId },
-                    { "Operation", "ProcessMessage" }
+                    { "ErrorCode", ex.ErrorCode },
+                    { "StatusCode", ex.StatusCode?.ToString() ?? "N/A" }
                 });
 
-                // Nack with requeue (transient failure)  
+                // Nack with requeue (transient failure - can be retried)
                 await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true);
+            }
+            catch (MailJournalProcessorFunctionApp.Exceptions.PermanentException ex)
+            {
+                _logger.LogError(ex, "❌ Permanent error processing RabbitMQ message (sending to dead-letter). MessageId={MessageId}, ErrorCode={ErrorCode}",
+                    messageId, ex.ErrorCode);
+
+                _telemetry.TrackEvent("RabbitMQ_Processing_Permanent_Error", new Dictionary<string, string>
+                {
+                    { "MessageId", messageId },
+                    { "ErrorCode", ex.ErrorCode },
+                    { "StatusCode", ex.StatusCode?.ToString() ?? "N/A" }
+                });
+
+                // Nack without requeue (permanent failure - send to dead-letter)
+                await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
+            }
+            catch (Exception ex)
+            {
+                // Unclassified exception - classify it now
+                _logger.LogError(ex, "❌ Unclassified error processing RabbitMQ message. MessageId={MessageId}",
+                    messageId);
+
+                var classified = _errorClassifier.Classify(ex, $"Process RabbitMQ message {messageId}");
+
+                if (classified is MailJournalProcessorFunctionApp.Exceptions.TransientException)
+                {
+                    _telemetry.TrackEvent("RabbitMQ_Processing_Transient_Error_Classified", new Dictionary<string, string>
+                    {
+                        { "MessageId", messageId },
+                        { "OriginalException", ex.GetType().Name }
+                    });
+                    // Nack with requeue (can be retried)
+                    await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: true);
+                }
+                else
+                {
+                    _telemetry.TrackEvent("RabbitMQ_Processing_Permanent_Error_Classified", new Dictionary<string, string>
+                    {
+                        { "MessageId", messageId },
+                        { "OriginalException", ex.GetType().Name }
+                    });
+                    // Nack without requeue (send to dead-letter)
+                    await _channel!.BasicNackAsync(ea.DeliveryTag, multiple: false, requeue: false);
+                }
             }
         }
     }

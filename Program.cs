@@ -1,5 +1,6 @@
 ﻿using Azure.Monitor.OpenTelemetry.Exporter;
 using MailJournalProcessorFunctionApp.Infrastructure;
+using MailJournalProcessorFunctionApp.Infrastructure.Resilience;
 using MailJournalProcessorFunctionApp.Interfaces;
 using MailJournalProcessorFunctionApp.Middleware;
 using MailJournalProcessorFunctionApp.Models;
@@ -175,17 +176,25 @@ var host = new HostBuilder()
 
         
 
-        // =====================================================  
-        // 🔗 DOMAIN SERVICES  
-        // =====================================================  
+        // =====================================================
+        // 🔗 DOMAIN SERVICES
+        // =====================================================
 
-        builder.Services.AddHttpClient<IGraphEmailService, GraphEmailService>();
-        builder.Services.AddScoped<IGraphEmailService, GraphEmailService>();
+        // Polly resilience policies for Graph API
+        builder.Services.AddSingleton<GraphApiResiliencePolicies>();
+        builder.Services.AddTransient<PollyResilienceHandler>();
+
+        // Configure HttpClient for GraphEmailService with Polly handler and timeout
+        builder.Services.AddHttpClient<IGraphEmailService, GraphEmailService>()
+            .ConfigureHttpClient(client =>
+            {
+                client.Timeout = TimeSpan.FromSeconds(30); // 30-second timeout per request
+            })
+            .AddHttpMessageHandler<PollyResilienceHandler>();
 
         builder.Services.AddScoped<IDbConnectionFactory, DbConnectionFactory>();
-        builder.Services.AddScoped<ICustomTelemetry, AzureAppInsightsTelemetry>();
         builder.Services.AddScoped<IEmailRepository, EmailRepository>();
-        builder.Services.AddScoped<IGraphEmailService, GraphEmailService>();
+        builder.Services.AddSingleton<IErrorClassifier, ErrorClassifier>();
 
 
         // =====================================================  

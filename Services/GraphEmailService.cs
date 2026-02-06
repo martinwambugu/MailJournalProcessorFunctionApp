@@ -14,26 +14,39 @@ using System.Threading.Tasks;
 
 namespace MailJournalProcessorFunctionApp.Services
 {
-    /// <summary>  
-    /// Retrieves email data from Microsoft Graph and maps it to <see cref="JournaledEmail"/>.  
-    /// </summary>  
+    /// <summary>
+    /// Retrieves email data from Microsoft Graph and maps it to <see cref="JournaledEmail"/>.
+    /// </summary>
     public class GraphEmailService : IGraphEmailService
     {
         private readonly ILogger<GraphEmailService> _logger;
         private readonly ICustomTelemetry _telemetry;
         private readonly AppConfig _config;
+        private readonly IErrorClassifier _errorClassifier;
+        private readonly GraphServiceClient _graphClient;
 
         public GraphEmailService(
+            HttpClient httpClient,
             IOptions<AppConfig> config,
             ILogger<GraphEmailService> logger,
-            ICustomTelemetry telemetry)
+            ICustomTelemetry telemetry,
+            IErrorClassifier errorClassifier)
         {
             _config = config.Value;
             _logger = logger;
             _telemetry = telemetry;
+            _errorClassifier = errorClassifier;
+
+            // Create GraphServiceClient with injected HttpClient (includes Polly resilience handler)
+            var credential = new ClientSecretCredential(
+                _config.TenantId,
+                _config.ClientId,
+                _config.ClientSecret);
+
+            _graphClient = new GraphServiceClient(httpClient, credential, new[] { "https://graph.microsoft.com/.default" });
         }
 
-        /// <inheritdoc/>  
+        /// <inheritdoc/>
         public async Task<JournaledEmail> GetEmailAsync(string userId, string messageId, CancellationToken cancellationToken = default)
         {
             _logger.LogInformation("Fetching email for User={UserId}, Message={MessageId}", userId, messageId);
@@ -42,11 +55,9 @@ namespace MailJournalProcessorFunctionApp.Services
                 { "UserId", userId }, { "MessageId", messageId }
             });
 
-            var graphClient = CreateGraphClient();
-
             try
             {
-                var message = await graphClient.Users[userId].Messages[messageId].GetAsync(options =>
+                var message = await _graphClient.Users[userId].Messages[messageId].GetAsync(options =>
                 {
                     options.QueryParameters.Select = new[]
                     {
@@ -84,22 +95,35 @@ namespace MailJournalProcessorFunctionApp.Services
 
                 return email;
             }
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex)
+            {
+                _logger.LogError(ex, "❌ Graph API error fetching email. User={UserId}, Message={MessageId}, StatusCode={StatusCode}, ErrorCode={ErrorCode}",
+                    userId, messageId, ex.ResponseStatusCode, ex.Error?.Code);
+
+                _telemetry.TrackException(ex, new Dictionary<string, string>
+                {
+                    { "UserId", userId },
+                    { "MessageId", messageId },
+                    { "StatusCode", ex.ResponseStatusCode.ToString() },
+                    { "ErrorCode", ex.Error?.Code ?? "Unknown" },
+                    { "IsTransient", _errorClassifier.IsTransient(ex).ToString() }
+                });
+
+                throw _errorClassifier.Classify(ex, $"Fetch email {messageId}");
+            }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error fetching Graph email for User={UserId}, Message={MessageId}", userId, messageId);
-                _telemetry.TrackException(ex);
-                throw;
+                _logger.LogError(ex, "❌ Unexpected error fetching email. User={UserId}, Message={MessageId}", userId, messageId);
+
+                _telemetry.TrackException(ex, new Dictionary<string, string>
+                {
+                    { "UserId", userId },
+                    { "MessageId", messageId },
+                    { "IsTransient", _errorClassifier.IsTransient(ex).ToString() }
+                });
+
+                throw _errorClassifier.Classify(ex, $"Fetch email {messageId}");
             }
-        }
-
-        private GraphServiceClient CreateGraphClient()
-        {
-            var credential = new ClientSecretCredential(
-                _config.TenantId,
-                _config.ClientId,
-                _config.ClientSecret);
-
-            return new GraphServiceClient(credential, new[] { "https://graph.microsoft.com/.default" });
         }
 
         private static string JoinEmails(IEnumerable<Recipient>? recipients)

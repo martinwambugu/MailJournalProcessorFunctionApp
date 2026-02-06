@@ -19,15 +19,18 @@ namespace MailJournalProcessorFunctionApp.Services
         private readonly IDbConnectionFactory _dbFactory;
         private readonly ILogger<EmailRepository> _logger;
         private readonly ICustomTelemetry _telemetry;
+        private readonly IErrorClassifier _errorClassifier;
 
         public EmailRepository(
             IDbConnectionFactory dbFactory,
             ILogger<EmailRepository> logger,
-            ICustomTelemetry telemetry)
+            ICustomTelemetry telemetry,
+            IErrorClassifier errorClassifier)
         {
             _dbFactory = dbFactory ?? throw new ArgumentNullException(nameof(dbFactory));
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _telemetry = telemetry ?? throw new ArgumentNullException(nameof(telemetry));
+            _errorClassifier = errorClassifier ?? throw new ArgumentNullException(nameof(errorClassifier));
         }
 
         /// <inheritdoc/>  
@@ -36,20 +39,22 @@ namespace MailJournalProcessorFunctionApp.Services
             if (email == null)
                 throw new ArgumentNullException(nameof(email));
 
-            const string sql = @"  
-                INSERT INTO journaledemails (  
-                    id, internetmessageid, subject, sender,  
-                    torecipients, ccrecipients, bccrecipients,  
-                    receiveddate, sentdate, bodypreview,  
-                    body, bodycontenttype, blobstorageurl, direction,  
-                    journaleduser, rawheaders, processingtimestamp  
-                ) VALUES (  
-                    @Id, @InternetMessageId, @Subject, @Sender,  
-                    @ToRecipients, @CcRecipients, @BccRecipients,  
-                    @ReceivedDate, @SentDate, @BodyPreview,  
-                    @Body, @BodyContentType, @BlobStorageUrl, @Direction,  
-                    @JournaledUser, @RawHeaders, @ProcessingTimestamp  
-                );";
+            const string sql = @"
+                INSERT INTO journaledemails (
+                    id, internetmessageid, subject, sender,
+                    torecipients, ccrecipients, bccrecipients,
+                    receiveddate, sentdate, bodypreview,
+                    body, bodycontenttype, blobstorageurl, direction,
+                    journaleduser, rawheaders, processingtimestamp
+                ) VALUES (
+                    @Id, @InternetMessageId, @Subject, @Sender,
+                    @ToRecipients, @CcRecipients, @BccRecipients,
+                    @ReceivedDate, @SentDate, @BodyPreview,
+                    @Body, @BodyContentType, @BlobStorageUrl, @Direction,
+                    @JournaledUser, @RawHeaders, @ProcessingTimestamp
+                )
+                ON CONFLICT (id) DO NOTHING
+                RETURNING id;";
 
             var startTime = DateTime.UtcNow;
 
@@ -58,15 +63,24 @@ namespace MailJournalProcessorFunctionApp.Services
                 _logger.LogInformation("📥 Inserting journaled email: {Id} for user: {User}",
                     email.Id, email.JournaledUser);
 
-                // ✅ FIXED: Use CreateConnectionAsync instead of CreateConnection  
+                // ✅ FIXED: Use CreateConnectionAsync instead of CreateConnection
                 using var conn = await _dbFactory.CreateConnectionAsync(cancellationToken);
 
-                var rowsAffected = await conn.ExecuteAsync(
+                var returnedId = await conn.QuerySingleOrDefaultAsync<string>(
                     new CommandDefinition(sql, email, cancellationToken: cancellationToken));
 
-                if (rowsAffected == 0)
+                if (returnedId == null)
                 {
-                    throw new InvalidOperationException($"Insert operation affected 0 rows for email: {email.Id}");
+                    // Duplicate detected via ON CONFLICT - idempotent behavior
+                    _logger.LogInformation("⚠️ Email already exists (duplicate skipped): {Id}", email.Id);
+
+                    _telemetry.TrackEvent("JournaledEmail_Duplicate_Skipped", new Dictionary<string, string>
+                    {
+                        { "EmailId", email.Id },
+                        { "User", email.JournaledUser }
+                    });
+
+                    return; // Success - idempotent
                 }
 
                 var duration = DateTime.UtcNow - startTime;
@@ -96,10 +110,25 @@ namespace MailJournalProcessorFunctionApp.Services
 
                 throw;
             }
+            catch (NpgsqlException ex) when (ex.SqlState == "23505")
+            {
+                // PostgreSQL error code 23505 = unique_violation
+                // This path should not be reached due to ON CONFLICT, but handle defensively
+                _logger.LogInformation("⚠️ Duplicate email detected (constraint): {Id}", email.Id);
+
+                _telemetry.TrackEvent("JournaledEmail_Duplicate_Constraint", new Dictionary<string, string>
+                {
+                    { "EmailId", email.Id },
+                    { "User", email.JournaledUser },
+                    { "SqlState", ex.SqlState }
+                });
+
+                return; // Treat as success - idempotent
+            }
             catch (NpgsqlException ex)
             {
-                _logger.LogError(ex, "❌ Database error inserting journaled email: {Id}. Error Code: {ErrorCode}",
-                    email.Id, ex.ErrorCode);
+                _logger.LogError(ex, "❌ Database error inserting journaled email: {Id}. Error Code: {ErrorCode}, SqlState: {SqlState}",
+                    email.Id, ex.ErrorCode, ex.SqlState);
 
                 _telemetry.TrackException(ex, new Dictionary<string, string>
                 {
@@ -107,10 +136,11 @@ namespace MailJournalProcessorFunctionApp.Services
                     { "User", email.JournaledUser },
                     { "ErrorCode", ex.ErrorCode.ToString() },
                     { "SqlState", ex.SqlState ?? "Unknown" },
-                    { "Operation", "Insert" }
+                    { "Operation", "Insert" },
+                    { "IsTransient", _errorClassifier.IsTransient(ex).ToString() }
                 });
 
-                throw new InvalidOperationException($"Failed to insert email {email.Id} into database", ex);
+                throw _errorClassifier.Classify(ex, $"Insert email {email.Id}");
             }
             catch (Exception ex)
             {
@@ -177,18 +207,19 @@ namespace MailJournalProcessorFunctionApp.Services
             }
             catch (NpgsqlException ex)
             {
-                _logger.LogError(ex, "❌ Database error checking existence for email: {Id}. Error Code: {ErrorCode}",
-                    id, ex.ErrorCode);
+                _logger.LogError(ex, "❌ Database error checking existence for email: {Id}. Error Code: {ErrorCode}, SqlState: {SqlState}",
+                    id, ex.ErrorCode, ex.SqlState);
 
                 _telemetry.TrackException(ex, new Dictionary<string, string>
                 {
                     { "MessageId", id },
                     { "ErrorCode", ex.ErrorCode.ToString() },
                     { "SqlState", ex.SqlState ?? "Unknown" },
-                    { "Operation", "ExistsCheck" }
+                    { "Operation", "ExistsCheck" },
+                    { "IsTransient", _errorClassifier.IsTransient(ex).ToString() }
                 });
 
-                throw new InvalidOperationException($"Failed to check existence for email {id}", ex);
+                throw _errorClassifier.Classify(ex, $"Check existence for email {id}");
             }
             catch (Exception ex)
             {
@@ -262,8 +293,8 @@ namespace MailJournalProcessorFunctionApp.Services
             }
             catch (NpgsqlException ex)
             {
-                _logger.LogError(ex, "❌ Database error updating blob URL for email: {Id}. Error Code: {ErrorCode}",
-                    id, ex.ErrorCode);
+                _logger.LogError(ex, "❌ Database error updating blob URL for email: {Id}. Error Code: {ErrorCode}, SqlState: {SqlState}",
+                    id, ex.ErrorCode, ex.SqlState);
 
                 _telemetry.TrackException(ex, new Dictionary<string, string>
                 {
@@ -271,10 +302,11 @@ namespace MailJournalProcessorFunctionApp.Services
                     { "BlobUrl", blobUrl },
                     { "ErrorCode", ex.ErrorCode.ToString() },
                     { "SqlState", ex.SqlState ?? "Unknown" },
-                    { "Operation", "UpdateBlobUrl" }
+                    { "Operation", "UpdateBlobUrl" },
+                    { "IsTransient", _errorClassifier.IsTransient(ex).ToString() }
                 });
 
-                throw new InvalidOperationException($"Failed to update blob URL for email {id}", ex);
+                throw _errorClassifier.Classify(ex, $"Update blob URL for email {id}");
             }
             catch (Exception ex)
             {
@@ -347,18 +379,19 @@ namespace MailJournalProcessorFunctionApp.Services
             }
             catch (NpgsqlException ex)
             {
-                _logger.LogError(ex, "❌ Database error retrieving email: {Id}. Error Code: {ErrorCode}",
-                    id, ex.ErrorCode);
+                _logger.LogError(ex, "❌ Database error retrieving email: {Id}. Error Code: {ErrorCode}, SqlState: {SqlState}",
+                    id, ex.ErrorCode, ex.SqlState);
 
                 _telemetry.TrackException(ex, new Dictionary<string, string>
                 {
                     { "EmailId", id },
                     { "ErrorCode", ex.ErrorCode.ToString() },
                     { "SqlState", ex.SqlState ?? "Unknown" },
-                    { "Operation", "GetById" }
+                    { "Operation", "GetById" },
+                    { "IsTransient", _errorClassifier.IsTransient(ex).ToString() }
                 });
 
-                throw new InvalidOperationException($"Failed to retrieve email {id}", ex);
+                throw _errorClassifier.Classify(ex, $"Retrieve email {id}");
             }
             catch (Exception ex)
             {

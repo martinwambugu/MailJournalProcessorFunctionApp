@@ -21,12 +21,14 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
         private readonly IGraphEmailService _graphEmailService;
         private readonly IEmailRepository _emailRepository;
         private readonly IQueueService _queueService;
+        private readonly IErrorClassifier _errorClassifier;
         private readonly AppConfig _config;
 
         public FetchAndInsertEmailFunction(
             IGraphEmailService graphEmailService,
             IEmailRepository emailRepository,
             IQueueService queueService,
+            IErrorClassifier errorClassifier,
             IOptions<AppConfig> config,
             ILogger<FetchAndInsertEmailFunction> logger,
             ICustomTelemetry telemetry)
@@ -35,6 +37,7 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
             _graphEmailService = graphEmailService;
             _emailRepository = emailRepository;
             _queueService = queueService;
+            _errorClassifier = errorClassifier;
             _config = config.Value;
         }
 
@@ -85,13 +88,7 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
 
             try
             {
-                if (await _emailRepository.ExistsAsync(request.MessageId, cancellationToken))
-                {
-                    _logger.LogInformation("Email already exists: {MessageId}", request.MessageId);
-                    _telemetry.TrackEvent("EmailSkipped_Duplicate");
-                    return;
-                }
-
+                // Note: ExistsAsync check removed - InsertAsync is now idempotent with ON CONFLICT
                 var email = await _graphEmailService.GetEmailAsync(request.UserId, request.MessageId, cancellationToken);
                 email.BlobStorageUrl = "PendingExport";
 
@@ -106,12 +103,66 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
 
                 _logger.LogInformation("✅ Email processed and queued for export.");
             }
+            catch (MailJournalProcessorFunctionApp.Exceptions.TransientException ex)
+            {
+                _logger.LogWarning(ex, "⚠️ Transient error processing email (will retry). User={UserId}, Message={MessageId}, ErrorCode={ErrorCode}",
+                    request.UserId, request.MessageId, ex.ErrorCode);
+
+                _telemetry.TrackEvent("Email_Processing_Transient_Error", new Dictionary<string, string>
+                {
+                    { "UserId", request.UserId },
+                    { "MessageId", request.MessageId },
+                    { "ErrorCode", ex.ErrorCode },
+                    { "StatusCode", ex.StatusCode?.ToString() ?? "N/A" }
+                });
+
+                throw; // Let Azure Functions retry
+            }
+            catch (MailJournalProcessorFunctionApp.Exceptions.PermanentException ex)
+            {
+                _logger.LogError(ex, "❌ Permanent error processing email (moving to dead-letter). User={UserId}, Message={MessageId}, ErrorCode={ErrorCode}",
+                    request.UserId, request.MessageId, ex.ErrorCode);
+
+                _telemetry.TrackEvent("Email_Processing_Permanent_Error", new Dictionary<string, string>
+                {
+                    { "UserId", request.UserId },
+                    { "MessageId", request.MessageId },
+                    { "ErrorCode", ex.ErrorCode },
+                    { "StatusCode", ex.StatusCode?.ToString() ?? "N/A" }
+                });
+
+                await MoveToDeadLetterQueueAsync(queueMessage);
+                return; // Don't throw - prevents retry
+            }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Error processing email for User={UserId}, Message={MessageId}",
+                // Unclassified exception - classify it now
+                _logger.LogError(ex, "❌ Unclassified error processing email. User={UserId}, Message={MessageId}",
                     request.UserId, request.MessageId);
-                _telemetry.TrackException(ex);
-                throw; // Let Azure Functions handle retry logic  
+
+                var classified = _errorClassifier.Classify(ex, $"Process email {request.MessageId}");
+
+                if (classified is MailJournalProcessorFunctionApp.Exceptions.TransientException)
+                {
+                    _telemetry.TrackEvent("Email_Processing_Transient_Error_Classified", new Dictionary<string, string>
+                    {
+                        { "UserId", request.UserId },
+                        { "MessageId", request.MessageId },
+                        { "OriginalException", ex.GetType().Name }
+                    });
+                    throw classified; // Retry
+                }
+                else
+                {
+                    _telemetry.TrackEvent("Email_Processing_Permanent_Error_Classified", new Dictionary<string, string>
+                    {
+                        { "UserId", request.UserId },
+                        { "MessageId", request.MessageId },
+                        { "OriginalException", ex.GetType().Name }
+                    });
+                    await MoveToDeadLetterQueueAsync(queueMessage);
+                    return;
+                }
             }
 
             LogEnd(nameof(FetchAndInsertEmailFunction));

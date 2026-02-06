@@ -12,19 +12,22 @@ using RabbitMQ.Client;
 
 namespace MailJournalProcessorFunctionApp.Services.QueueProviders
 {
-    /// <summary>  
-    /// RabbitMQ implementation of <see cref="IQueueService"/>.  
-    /// </summary>  
+    /// <summary>
+    /// RabbitMQ implementation of <see cref="IQueueService"/>.
+    /// </summary>
     public class RabbitMqQueueService : IQueueService
     {
         private readonly IConfiguration _configuration;
         private readonly ILogger<RabbitMqQueueService> _logger;
         private readonly ICustomTelemetry _telemetry;
-        private readonly IConnection _connection;
-        private readonly IChannel _channel;
 
         private readonly string _emailProcessingQueueName;
         private readonly string _blobExportQueueName;
+
+        // ✅ Static to persist across service instances, lazy initialization
+        private static IConnection? _connection;
+        private static IChannel? _channel;
+        private static readonly SemaphoreSlim _connectionLock = new(1, 1);
 
         public RabbitMqQueueService(
             IConfiguration configuration,
@@ -35,37 +38,79 @@ namespace MailJournalProcessorFunctionApp.Services.QueueProviders
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _telemetry = telemetry ?? throw new ArgumentNullException(nameof(telemetry));
 
-            var factory = new ConnectionFactory
-            {
-                HostName = configuration["RabbitMq:Host"] ?? "localhost",
-                Port = int.Parse(configuration["RabbitMq:Port"] ?? "5672"),
-                UserName = configuration["RabbitMq:Username"] ?? "guest",
-                Password = configuration["RabbitMq:Password"] ?? "guest"
-            };
-
-            _connection = factory.CreateConnectionAsync().GetAwaiter().GetResult();
-            _channel = _connection.CreateChannelAsync().GetAwaiter().GetResult();
-
             _emailProcessingQueueName = configuration["Queues:EmailProcessing"] ?? "email-processing-queue";
             _blobExportQueueName = configuration["Queues:BlobExport"] ?? "blob-export-queue";
 
-            // Declare queues  
-            _channel.QueueDeclareAsync(
-                queue: _emailProcessingQueueName,
-                durable: true,
-                exclusive: false,
-                autoDelete: false,
-                arguments: null).GetAwaiter().GetResult();
-
-            _channel.QueueDeclareAsync(
-                queue: _blobExportQueueName,
-                durable: true,
-                exclusive: false,
-                autoDelete: false,
-                arguments: null).GetAwaiter().GetResult();
+            // ✅ FIXED: No blocking async in constructor - connection established on first use
         }
 
-        /// <inheritdoc/>  
+        /// <summary>
+        /// Ensures RabbitMQ connection and channel are established (lazy initialization).
+        /// </summary>
+        private async Task EnsureConnectionAsync(CancellationToken cancellationToken)
+        {
+            await _connectionLock.WaitAsync(cancellationToken);
+
+            try
+            {
+                // Check if connection is already open
+                if (_connection?.IsOpen == true && _channel?.IsOpen == true)
+                {
+                    _logger.LogDebug("RabbitMQ connection already established.");
+                    return;
+                }
+
+                _logger.LogInformation("🔌 Establishing RabbitMQ connection...");
+
+                var factory = new ConnectionFactory
+                {
+                    HostName = _configuration["RabbitMq:Host"] ?? "localhost",
+                    Port = int.Parse(_configuration["RabbitMq:Port"] ?? "5672"),
+                    UserName = _configuration["RabbitMq:Username"] ?? "guest",
+                    Password = _configuration["RabbitMq:Password"] ?? "guest",
+                    AutomaticRecoveryEnabled = true,
+                    NetworkRecoveryInterval = TimeSpan.FromSeconds(10)
+                };
+
+                // ✅ FIXED: Proper async API usage
+                _connection = await factory.CreateConnectionAsync(cancellationToken);
+                _channel = await _connection.CreateChannelAsync(cancellationToken: cancellationToken);
+
+                // Declare queues (idempotent)
+                await _channel.QueueDeclareAsync(
+                    queue: _emailProcessingQueueName,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: null,
+                    cancellationToken: cancellationToken);
+
+                await _channel.QueueDeclareAsync(
+                    queue: _blobExportQueueName,
+                    durable: true,
+                    exclusive: false,
+                    autoDelete: false,
+                    arguments: null,
+                    cancellationToken: cancellationToken);
+
+                _logger.LogInformation("✅ RabbitMQ connection established. Queues: {EmailQueue}, {BlobQueue}",
+                    _emailProcessingQueueName, _blobExportQueueName);
+
+                _telemetry.TrackEvent("RabbitMQ_Connection_Initialized", new Dictionary<string, string>
+                {
+                    { "HostName", factory.HostName },
+                    { "Port", factory.Port.ToString() },
+                    { "EmailProcessingQueue", _emailProcessingQueueName },
+                    { "BlobExportQueue", _blobExportQueueName }
+                });
+            }
+            finally
+            {
+                _connectionLock.Release();
+            }
+        }
+
+        /// <inheritdoc/>
         public async Task EnqueueBlobExportAsync(string journaledUser, string emailId, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(journaledUser))
@@ -73,6 +118,9 @@ namespace MailJournalProcessorFunctionApp.Services.QueueProviders
 
             if (string.IsNullOrWhiteSpace(emailId))
                 throw new ArgumentException("Email ID cannot be null or empty.", nameof(emailId));
+
+            // ✅ Ensure connection is established before publishing
+            await EnsureConnectionAsync(cancellationToken);
 
             _logger.LogInformation("📤 Enqueuing blob export to RabbitMQ for EmailId={EmailId}", emailId);
 
@@ -111,7 +159,7 @@ namespace MailJournalProcessorFunctionApp.Services.QueueProviders
             }
         }
 
-        /// <inheritdoc/>  
+        /// <inheritdoc/>
         public async Task EnqueueEmailProcessingAsync(string notificationId, string userId, string messageId, CancellationToken cancellationToken = default)
         {
             if (string.IsNullOrWhiteSpace(notificationId))
@@ -122,6 +170,9 @@ namespace MailJournalProcessorFunctionApp.Services.QueueProviders
 
             if (string.IsNullOrWhiteSpace(messageId))
                 throw new ArgumentException("Message ID cannot be null or empty.", nameof(messageId));
+
+            // ✅ Ensure connection is established before publishing
+            await EnsureConnectionAsync(cancellationToken);
 
             _logger.LogInformation("📤 Enqueuing email processing to RabbitMQ for MessageId={MessageId}", messageId);
 

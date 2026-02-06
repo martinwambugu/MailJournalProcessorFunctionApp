@@ -123,10 +123,51 @@ namespace MailJournalProcessorFunctionApp.Models
         /// </summary>  
         public string MinioBucketName { get; set; } = "journaled-mails";
 
-        /// <summary>  
-        /// MinIO use SSL (default: true for production).  
-        /// </summary>  
+        /// <summary>
+        /// MinIO use SSL (default: true for production).
+        /// </summary>
         public bool MinioUseSSL { get; set; } = true;
+
+        #endregion
+
+        #region Resilience Policy Configuration
+
+        /// <summary>
+        /// Circuit breaker failure threshold (number of consecutive failures before opening).
+        /// Default: 5
+        /// </summary>
+        public int CircuitBreakerFailureThreshold { get; set; } = 5;
+
+        /// <summary>
+        /// Circuit breaker open duration (seconds).
+        /// Default: 30 seconds
+        /// </summary>
+        public int CircuitBreakerOpenDurationSeconds { get; set; } = 30;
+
+        /// <summary>
+        /// Retry policy max attempts.
+        /// Default: 3
+        /// </summary>
+        public int RetryMaxAttempts { get; set; } = 3;
+
+        /// <summary>
+        /// Retry policy median first delay (milliseconds).
+        /// Used for exponential backoff with jitter.
+        /// Default: 1000ms (1 second)
+        /// </summary>
+        public int RetryMedianFirstDelayMs { get; set; } = 1000;
+
+        /// <summary>
+        /// Rate limiter permits per window.
+        /// Default: 100 requests
+        /// </summary>
+        public int RateLimitPermits { get; set; } = 100;
+
+        /// <summary>
+        /// Rate limiter window duration (seconds).
+        /// Default: 60 seconds (100 requests per minute)
+        /// </summary>
+        public int RateLimitWindowSeconds { get; set; } = 60;
 
         #endregion
     }

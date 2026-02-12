@@ -1,4 +1,4 @@
-﻿using MailJournalProcessorFunctionApp.Infrastructure;
+using MailJournalProcessorFunctionApp.Infrastructure;
 using MailJournalProcessorFunctionApp.Interfaces;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Azure.WebJobs;
@@ -145,13 +145,9 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
 
                 var queueName = _config["RabbitMq:QueueName"] ?? "email-notifications";
 
-                // Declare queue (idempotent)  
-                await _channel.QueueDeclareAsync(
-                    queue: queueName,
-                    durable: true,
-                    exclusive: false,
-                    autoDelete: false,
-                    arguments: null);
+                // Passive declare: only assert queue exists (queue is created elsewhere with x-message-ttl=86400000).
+                // Avoids PRECONDITION_FAILED when declaration args would differ from the existing queue.
+                await _channel.QueueDeclarePassiveAsync(queueName, cancellationToken);
 
                 // Set prefetch count to 1 for fair dispatch  
                 await _channel.BasicQosAsync(prefetchSize: 0, prefetchCount: 1, global: false);
@@ -198,7 +194,11 @@ namespace MailJournalProcessorFunctionApp.Functions.Emails
 
             try
             {
-                var request = JsonSerializer.Deserialize<NotificationQueueMessage>(messageJson);
+                // Publisher (MailNotificationFunctionApp) serializes with CamelCase; deserialize case-insensitively.
+                var request = JsonSerializer.Deserialize<NotificationQueueMessage>(messageJson, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
 
                 if (request == null || string.IsNullOrWhiteSpace(request.UserId) || string.IsNullOrWhiteSpace(request.MessageId))
                 {

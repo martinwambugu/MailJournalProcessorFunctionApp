@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
@@ -64,9 +64,9 @@ namespace MailJournalProcessorFunctionApp.Services.QueueProviders
 
                 var factory = new ConnectionFactory
                 {
-                    HostName = _configuration["RabbitMq:Host"] ?? "localhost",
+                    HostName = _configuration["RabbitMq:HostName"] ?? "localhost",
                     Port = int.Parse(_configuration["RabbitMq:Port"] ?? "5672"),
-                    UserName = _configuration["RabbitMq:Username"] ?? "guest",
+                    UserName = _configuration["RabbitMq:UserName"] ?? "guest",
                     Password = _configuration["RabbitMq:Password"] ?? "guest",
                     AutomaticRecoveryEnabled = true,
                     NetworkRecoveryInterval = TimeSpan.FromSeconds(10)

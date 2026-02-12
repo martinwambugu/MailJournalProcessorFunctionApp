@@ -1,4 +1,4 @@
-﻿using Azure.Monitor.OpenTelemetry.Exporter;
+using Azure.Monitor.OpenTelemetry.Exporter;
 using MailJournalProcessorFunctionApp.Infrastructure;
 using MailJournalProcessorFunctionApp.Infrastructure.Resilience;
 using MailJournalProcessorFunctionApp.Interfaces;
@@ -159,6 +159,8 @@ var host = new HostBuilder()
 
         var appConfig = new AppConfig();
         context.Configuration.Bind(appConfig);
+        // Azure AD values are under "AzureAd" section in Kubernetes (AzureAd__TenantId, etc.)
+        context.Configuration.GetSection("AzureAd").Bind(appConfig);
         builder.Services.AddSingleton(appConfig);
 
         // =====================================================  

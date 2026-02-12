@@ -1,8 +1,8 @@
-﻿using Azure.Identity;
+using Azure.Identity;
 using MailJournalProcessorFunctionApp.Interfaces;
 using MailJournalProcessorFunctionApp.Models;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Microsoft.Graph;
 using Microsoft.Graph.Models;
 using System;
@@ -21,28 +21,25 @@ namespace MailJournalProcessorFunctionApp.Services
     {
         private readonly ILogger<GraphEmailService> _logger;
         private readonly ICustomTelemetry _telemetry;
-        private readonly AppConfig _config;
         private readonly IErrorClassifier _errorClassifier;
         private readonly GraphServiceClient _graphClient;
 
         public GraphEmailService(
             HttpClient httpClient,
-            IOptions<AppConfig> config,
+            IConfiguration configuration,
             ILogger<GraphEmailService> logger,
             ICustomTelemetry telemetry,
             IErrorClassifier errorClassifier)
         {
-            _config = config.Value;
-            _logger = logger;
-            _telemetry = telemetry;
-            _errorClassifier = errorClassifier;
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _telemetry = telemetry ?? throw new ArgumentNullException(nameof(telemetry));
+            _errorClassifier = errorClassifier ?? throw new ArgumentNullException(nameof(errorClassifier));
 
-            // Create GraphServiceClient with injected HttpClient (includes Polly resilience handler)
-            var credential = new ClientSecretCredential(
-                _config.TenantId,
-                _config.ClientId,
-                _config.ClientSecret);
+            var tenantId = configuration["AzureAd:TenantId"] ?? throw new InvalidOperationException("TenantId not configured");
+            var clientId = configuration["AzureAd:ClientId"] ?? throw new InvalidOperationException("ClientId not configured");
+            var clientSecret = configuration["AzureAd:ClientSecret"] ?? throw new InvalidOperationException("ClientSecret not configured");
 
+            var credential = new ClientSecretCredential(tenantId, clientId, clientSecret);
             _graphClient = new GraphServiceClient(httpClient, credential, new[] { "https://graph.microsoft.com/.default" });
         }
 

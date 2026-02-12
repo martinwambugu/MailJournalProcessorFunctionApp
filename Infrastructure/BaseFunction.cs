@@ -1,4 +1,4 @@
-﻿using Microsoft.Azure.Functions.Worker.Http;
+using Microsoft.Azure.Functions.Worker.Http;
 using Microsoft.Extensions.Logging;
 using MailJournalProcessorFunctionApp.Interfaces;
 using System.Collections.Generic;
@@ -29,10 +29,13 @@ namespace MailJournalProcessorFunctionApp.Infrastructure
         /// </summary>  
         /// <param name="functionName">The function name.</param>  
         /// <param name="parameters">Optional parameters for logging.</param>  
-        protected void LogStart(string functionName, object parameters = null)
+        protected void LogStart(string functionName, object? parameters = null)
         {
-            _logger.LogInformation("▶️ Starting {FunctionName} with params {@Params}", functionName, parameters);
-            _telemetry.TrackEvent($"{functionName}_Start");
+            if (parameters != null)
+                _logger.LogInformation("▶️ Starting {FunctionName} with params {@Params}", functionName, parameters);
+            else
+                _logger.LogInformation("▶️ Starting {FunctionName}", functionName);
+            _telemetry.TrackEvent($"{functionName}_Start", parameters as IDictionary<string, string>);
         }
 
         /// <summary>  
@@ -40,10 +43,13 @@ namespace MailJournalProcessorFunctionApp.Infrastructure
         /// </summary>  
         /// <param name="functionName">The function name.</param>  
         /// <param name="result">Optional result for logging.</param>  
-        protected void LogEnd(string functionName, object result = null)
+        protected void LogEnd(string functionName, object? result = null)
         {
-            _logger.LogInformation("⏹ Finished {FunctionName} with result {@Result}", functionName, result);
-            _telemetry.TrackEvent($"{functionName}_End");
+            if (result != null)
+                _logger.LogInformation("⏹ Finished {FunctionName} with result {@Result}", functionName, result);
+            else
+                _logger.LogInformation("⏹ Finished {FunctionName}", functionName);
+            _telemetry.TrackEvent($"{functionName}_End", result as IDictionary<string, string>);
         }
 
         #endregion

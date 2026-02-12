@@ -1,4 +1,4 @@
-﻿using MailJournalProcessorFunctionApp.Interfaces;
+using MailJournalProcessorFunctionApp.Interfaces;
 using Microsoft.ApplicationInsights.DataContracts;
 using Microsoft.Extensions.Logging;
 using System;
@@ -20,8 +20,10 @@ namespace MailJournalProcessorFunctionApp.Infrastructure
 
         public void TrackEvent(string eventName, IDictionary<string, string>? properties = null)
         {
-            // Just log locally for now — could be extended to send to OTLP  
-            _logger.LogInformation("Telemetry event: {EventName} {@Properties}", eventName, properties);
+            if (properties != null && properties.Count > 0)
+                _logger.LogInformation("Telemetry event: {EventName} {@Properties}", eventName, properties);
+            else
+                _logger.LogInformation("Telemetry event: {EventName}", eventName);
         }
 
         public void TrackException(Exception exception, IDictionary<string, string>? properties = null)

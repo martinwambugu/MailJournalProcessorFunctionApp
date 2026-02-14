@@ -128,8 +128,8 @@ namespace MailJournalProcessorFunctionApp.Services.QueueProviders
             {
                 var payload = new QueueExportToBlobDto
                 {
-                    Id = emailId,
-                    JournaledUser = journaledUser
+                    UserId = journaledUser,
+                    MessageId = emailId
                 };
 
                 var messageJson = JsonSerializer.Serialize(payload);
